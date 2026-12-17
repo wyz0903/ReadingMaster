@@ -1,0 +1,46 @@
+apply plugin: 'com.android.application'
+
+def signingFile = rootProject.file('signing.properties')
+def signing = new Properties()
+if (signingFile.exists()) signingFile.withInputStream { signing.load(it) }
+
+android {
+    namespace 'app.shanye.reader'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'app.shanye.reader'
+        minSdk 26
+        targetSdk 36
+        versionCode 3
+        versionName '1.1.1'
+        testInstrumentationRunner 'app.shanye.reader.BookChecks'
+    }
+    signingConfigs {
+        if (signingFile.exists()) {
+            personal {
+                storeFile rootProject.file(signing.storeFile)
+                storePassword signing.password
+                keyAlias signing.keyAlias
+                keyPassword signing.password
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (signingFile.exists()) signingConfig signingConfigs.personal
+        }
+    }
+    testBuildType signingFile.exists() ? 'release' : 'debug'
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+dependencies {
+    if (gradle.startParameter.offline && new File(gradle.gradleHomeDir, 'lib/junit-4.13.2.jar').isFile()) {
+        testImplementation files(new File(gradle.gradleHomeDir,'lib/junit-4.13.2.jar'),
+                                 new File(gradle.gradleHomeDir,'lib/hamcrest-core-1.3.jar'))
+    } else {
+        testImplementation 'junit:junit:4.13.2'
+    }
+}

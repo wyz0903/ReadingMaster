@@ -1,0 +1,15 @@
+/.gradle/
+/.idea/
+/local.properties
+**/build/
+*.iml
+*.jks
+*.keystore
+/signing.properties
+/*.txt
+/books/
+/qa/
+/dist/
+/tools/__pycache__/
+/tools/clean_dune.py
+/TESTING.md
