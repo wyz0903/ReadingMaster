@@ -1,9 +1,16 @@
-# ReadingMaster · 本地 TXT 阅读器
+# ReadingMaster
 
-轻量、专注的 Android 本地 TXT 阅读器，支持 Android 8.0 及以上，零第三方运行时依赖。
+[下载 Android 版](https://github.com/wyz0903/ReadingMaster/releases/latest) · [界面预览与文件校验](https://wyz0903.github.io/tools/readingmaster/) · [English overview](https://wyz0903.github.io/en/tools/readingmaster/) · [MIT License](LICENSE)
 
-- **离线优先**：阅读、书架、书签、搜索与排版全程在本地完成，无广告、无数据采集，无需“所有文件访问权限”。
-- **按需检查更新**：应用仅声明 `INTERNET` 权限用于用户在“设置 → 检查更新”中**手动**查询 [GitHub Releases](https://github.com/wyz0903/ReadingMaster/releases)，日常阅读不发起任何网络请求。
+在 Android 8.0 及以上设备离线阅读本地 TXT，按书名或作者找书，调整排版，复制带出处的摘录。无广告、无数据采集，无需授予所有文件访问权限。
+
+<a href="https://wyz0903.github.io/tools/readingmaster/"><img src="https://wyz0903.github.io/previews/readingmaster/shelf.webp" width="31%" alt="书架和阅读进度"> <img src="https://wyz0903.github.io/previews/readingmaster/type.webp" width="31%" alt="字号、纸色和段落设置"> <img src="https://wyz0903.github.io/previews/readingmaster/night.webp" width="31%" alt="夜间阅读"></a>
+
+## 安装与升级
+
+下载并运行已签名的 `ReadingMaster-<version>-android.apk`。升级时直接覆盖安装，保留书架、进度、书签和设置。请勿先卸载或清除应用数据，这会移除书籍副本和阅读记录。原始 TXT 不受影响。
+
+日常阅读无需网络。仅在设置中主动检查更新时，应用才会使用 `INTERNET` 权限查询 [GitHub Releases](https://github.com/wyz0903/ReadingMaster/releases)。
 
 ## 主要功能
 
@@ -20,16 +27,9 @@
 | 摘录 | 从阅读菜单进入本页摘录，长按选字或复制整页，可附上书名、作者与章节。 |
 | 手动检查更新 | 在书架或阅读设置中点击“检查更新”，查询最新正式版本并一键打开 APK 下载链接或发布页。 |
 
-## 安装与升级
-
-1. 前往 [GitHub Releases](https://github.com/wyz0903/ReadingMaster/releases) 下载最新版已签名的 Android APK（`ReadingMaster-<version>-android.apk`）并安装。
-2. 已有旧版的用户可直接覆盖安装同一签名发布包，书架书籍、阅读进度、书签及个人设置会自动保留。
-
-> 书籍副本、阅读进度、设置和书签仅保存在应用私有目录中，卸载或清除应用数据会移除这些记录，手机中的原始 TXT 文件不受影响。
-
 ## 从源码构建
 
-项目使用 Java 17、Android SDK 36、AGP 8.13.0、Gradle 8.14.3，不依赖额外三方运行时库。
+应用没有第三方运行时依赖。构建使用 Java 17、Android SDK 36、AGP 8.13.0、Gradle 8.14.3。
 
 ```bash
 # 构建调试包
@@ -53,7 +53,3 @@ storeFile=your-keystore.jks
 keyAlias=your-alias
 password=your-password
 ```
-
-## 开源协议
-
-本项目基于 [MIT License](LICENSE) 开源。
