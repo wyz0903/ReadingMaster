@@ -95,6 +95,21 @@ public class UpdaterTest {
         assertThrows(IOException.class, () -> Updater.parseRelease("[]"));
     }
 
+    @Test public void rejectWrongOriginWrongVersionAndExcessiveNesting() throws Exception {
+        String name="ReadingMaster-1.2.0-android.apk";
+        String link=Updater.RELEASES_URL+"/download/v1.2.0/"+name;
+        for(String url : new String[]{link.replace("github.com","github.com.example"),
+                link.replace("v1.2.0","v1.0.0"), link.replace("wyz0903","other"), link+"/../wrong.apk",link+"?x"}) {
+            Updater.Release r=Updater.parseRelease("""
+                {"tag_name":"v1.2.0","html_url":"https://example.org","assets":[
+                 {"name":"%s","browser_download_url":"%s"}]}
+                """.formatted(name,url));
+            assertNull(r.apkUrl);
+            assertEquals(Updater.RELEASES_URL,r.downloadUrl());
+        }
+        assertThrows(IOException.class,()->Updater.parseRelease("[".repeat(2048)+"0"+"]".repeat(2048)));
+        assertThrows(IOException.class,()->Updater.parseRelease("{\"tag_name\":\"v1.2.0+../bad\"}"));
+    }
     @Test public void errorDescriptionsAreFriendly() {
         assertEquals("无法连接网络，请检查网络后重试", Updater.describeError(new UnknownHostException("api.github.com")));
         assertEquals("连接超时，请稍后重试", Updater.describeError(new SocketTimeoutException("timeout")));

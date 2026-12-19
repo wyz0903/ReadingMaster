@@ -18,6 +18,7 @@ final class Novel {
     }
     static Decoded decode(byte[] bytes, int choice) throws IOException {
         if (bytes.length == 0) throw new IOException("这是一个空文件");
+        if (choice < 0 || choice >= ENCODINGS.length) throw new IOException("不支持的文本编码");
         String[] attempts;
         if (choice > 0) attempts = new String[]{ENCODINGS[choice]};
         else if (prefix(bytes, 0xff, 0xfe)) attempts = new String[]{"UTF-16LE"};
@@ -95,40 +96,50 @@ final class Novel {
         if (fileTitle.isEmpty()) fileTitle = "未命名";
         String title = fileTitle, author = "";
         Matcher breaks = BREAKS.matcher(input);
-        StringBuilder clean = new StringBuilder(input.length());
-        int position = 0, n = 0;
+        // Keep the original String for already normalized text. Only allocate a
+        // copy at the first edit, and avoid a temporary String per paragraph.
+        StringBuilder clean = null;
+        int position = 0, n = 0, kept = 0;
         String first = "";
         while (position < input.length()) {
             boolean next = breaks.find();
-            String line = trim(input.substring(position, next ? breaks.start() : input.length()));
+            int a = position, b = next ? breaks.start() : input.length();
             position = next ? breaks.end() : input.length();
-            if (line.isEmpty()) continue;
-            n++;
-            if (n == 1) {
-                first = line;
-                Matcher bookName = TITLE.matcher(line);
-                if (bookName.matches()) {
-                    title = bookName.group(1) != null ? bookName.group(1) : bookName.group(2);
-                    continue;
+            while (a < b && space(input.charAt(a))) a++;
+            while (b > a && space(input.charAt(b-1))) b--;
+            if (a == b) continue;
+            if (++n <= 2) {
+                String line = input.substring(a,b);
+                if (n == 1) {
+                    first = line;
+                    Matcher bookName = TITLE.matcher(line);
+                    if (bookName.matches()) {
+                        title = bookName.group(1) != null ? bookName.group(1) : bookName.group(2);
+                        continue;
+                    }
                 }
-            }
-            if (n <= 2) {
                 Matcher by = AUTHOR.matcher(line);
                 if (by.matches()) {
                     author = trim(by.group(1));
-                    if (n == 2 && first.length() <= 45 && clean.length() > 0
+                    if (n == 2 && first.length() <= 45 && kept > 0
                             && !HEAD.matcher(first).matches() && !first.matches(".*[。！？].*")) {
                         title = first;
-                        clean.setLength(0);
+                        clean = null;
+                        kept = 0;
                     }
                     continue;
                 }
             }
-            if (clean.length() > 0) clean.append('\n');
-            clean.append(line);
+            if (clean == null && (kept == 0 ? a != 0 : a != kept+1 || input.charAt(kept) != '\n'))
+                clean = new StringBuilder(input.length()).append(input,0,kept);
+            if (clean != null) {
+                if (kept > 0) clean.append('\n');
+                clean.append(input,a,b);
+            }
+            kept = b;
         }
-        if (clean.length() == 0) throw new IOException("没有可阅读的正文");
-        Novel result = new Novel(clean.toString());
+        if (kept == 0) throw new IOException("没有可阅读的正文");
+        Novel result = new Novel(clean == null ? input.substring(0,kept) : clean.toString());
         result.title = title;
         result.author = author;
         return result;
@@ -138,20 +149,23 @@ final class Novel {
         text = content;
         List<Chapter> headings = new ArrayList<>();
         int numeric = 0;
+        Chapter loneNumber = null;
+        Matcher numbers = NUMBER_ONLY.matcher(content), titles = HEAD.matcher(content);
         for (int i = 0; i < content.length();) {
             int e = content.indexOf('\n',i);
             if (e < 0) e = content.length();
             characters += e - i;
             if (e - i <= 62) {
-                String line = content.substring(i,e);
-                boolean number = NUMBER_ONLY.matcher(line).matches();
-                if (number) numeric++;
-                if (number || HEAD.matcher(line).matches())
-                    headings.add(new Chapter(i, Math.min(e+1,content.length()), line));
+                boolean number = numbers.region(i,e).matches();
+                if (number || titles.region(i,e).matches()) {
+                    Chapter ch = new Chapter(i, Math.min(e+1,content.length()), content.substring(i,e));
+                    headings.add(ch);
+                    if (number) { numeric++; loneNumber = ch; }
+                }
             }
             i = e+1;
         }
-        if (numeric < 2) headings.removeIf(ch -> NUMBER_ONLY.matcher(ch.title).matches());
+        if (numeric == 1) headings.remove(loneNumber);
         if (headings.isEmpty() || headings.get(0).start != 0)
             headings.add(0,new Chapter(0,0,headings.isEmpty() ? "正文" : "卷首"));
         // Bound the cost of typesetting, even for a single enormous unbroken paragraph.
@@ -163,9 +177,14 @@ final class Novel {
             Chapter current = ch;
             while (until - current.body > SECTION_LIMIT) {
                 int stop = current.body + SECTION_LIMIT;
-                int p = text.lastIndexOf('\n',stop-1) + 1;
-                if (p < stop-6000) p = text.lastIndexOf('。',stop-1)+1;
-                if (p < stop-6000) p = stop;
+                // Scan only the allowed tail. An unbroken file must stay linear.
+                int p = -1;
+                for (int j=stop-1;j>=stop-6001;j--) {
+                    char c=text.charAt(j);
+                    if (c=='\n') { p=j+1; break; }
+                    if (p<0 && c=='。') p=j+1;
+                }
+                if (p<0) p=stop;
                 if (Character.isLowSurrogate(text.charAt(p))) p--;
                 current.end = p;
                 current = new Chapter(p,p,ch.title + " · " + (++part));
@@ -204,9 +223,48 @@ final class Novel {
         }
         return lo;
     }
+    /** One checkpoint per 64 matches, independent of how far the reader scrolls. */
+    final class Matches {
+        private static final int BLOCK=64;
+        private int[] checkpoints=new int[8];
+        private final int[] window=new int[BLOCK];
+        private int loaded=-1, count;
+        final String term;
+        final int scope;
+        Matches(String term,int scope) {
+            if(term.isEmpty()) throw new IllegalArgumentException("请输入关键词");
+            this.term=term;
+            this.scope=scope;
+            int start=scope<0?0:chapters.get(scope).start;
+            int end=scope<0?text.length():chapters.get(scope).end;
+            String domain=scope<0?text:text.substring(start,end);
+            for(int i=0;(i=domain.indexOf(term,i))>=0;i+=term.length()) {
+                if(count%BLOCK==0) {
+                    if(Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
+                    int block=count/BLOCK;
+                    if(block==checkpoints.length) checkpoints=Arrays.copyOf(checkpoints,block*2);
+                    checkpoints[block]=start+i;
+                }
+                count++;
+            }
+        }
+        int size() { return count; }
+        int offset(int index) {
+            if(index<0 || index>=count) throw new IndexOutOfBoundsException();
+            int block=index/BLOCK;
+            if(block!=loaded) {
+                loaded=block;
+                window[0]=checkpoints[block];
+                for(int i=1;i<Math.min(BLOCK,count-block*BLOCK);i++)
+                    window[i]=text.indexOf(term,window[i-1]+term.length());
+            }
+            return window[index%BLOCK];
+        }
+    }
     String snippet(int pos, int length) {
         int a = Math.max(0,Math.min(pos,text.length()-1));
-        int b = Math.min(a + length, text.length());
+        if (a>0 && Character.isLowSurrogate(text.charAt(a))) a--;
+        int b = a + Math.min(Math.max(0,length), text.length()-a);
         if (b < text.length() && Character.isLowSurrogate(text.charAt(b))) b--;
         return text.substring(a,b).replace('\n',' ').trim();
     }

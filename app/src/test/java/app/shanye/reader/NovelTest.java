@@ -44,6 +44,30 @@ public class NovelTest {
         }
         assertEquals(source.length(),pos);
     }
+    @Test public void searchSupportsRandomAccessBeyondTheFirstThousandHits() throws Exception {
+        Novel n=Novel.read("第一章 海岸\n"+"风🌊".repeat(5027)+"\n第二章 远山\n风🌊风🌊","航海.txt");
+        Novel.Matches all=n.new Matches("🌊",-1);
+        assertEquals(5029,all.size());
+        int first=n.text.indexOf("🌊");
+        for(int i:new int[]{5000,0,63,64,1000,5026,128,127,1}) assertEquals(first+3*i,all.offset(i));
+        Novel.Matches part=n.new Matches("🌊",1);
+        assertEquals(2,part.size());
+        assertEquals(n.text.lastIndexOf("🌊"),part.offset(1));
+        assertEquals(part.offset(0),all.offset(5027));
+        assertEquals(0,n.new Matches("风雪",0).size());
+        assertEquals(0,n.new Matches("\n第二章",0).size());
+        assertThrows(IndexOutOfBoundsException.class,()->part.offset(2));
+        assertThrows(IllegalArgumentException.class,()->n.new Matches("",-1));
+        assertEquals("🌊",n.snippet(first+1,2));
+        assertEquals("",n.snippet(first,1));
+        assertEquals(2,Novel.read("哈哈哈哈哈","笑.txt").new Matches("哈哈",-1).size());
+    }
+    @Test public void splitPreservesBreakPriorityAndOnlyLooksAtTheAllowedTail() throws Exception {
+        String text="文".repeat(30000)+"\n"+"风".repeat(3999)+"。"+"潮".repeat(6000);
+        assertEquals(30001,new Novel(text).chapters.get(0).end);
+        assertEquals(34001,new Novel(text.replace('\n','风')).chapters.get(0).end);
+        assertEquals(36000,new Novel("文".repeat(29998)+"。"+"风".repeat(9010)).chapters.get(0).end);
+    }
     @Test public void emptyOrInvalid() {
         assertThrows(IOException.class,()->Novel.read("\n\r　 \t","空.txt"));
         assertThrows(IOException.class,()->Novel.decode(new byte[0],0));

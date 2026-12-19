@@ -12,7 +12,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import javax.net.ssl.SSLException;
 
@@ -76,7 +75,7 @@ final class Updater {
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(TIMEOUT_MS);
             conn.setReadTimeout(TIMEOUT_MS);
-            conn.setInstanceFollowRedirects(true);
+            conn.setInstanceFollowRedirects(false);
             conn.setRequestProperty("Accept", "application/vnd.github+json");
             String ver = (currentVersion == null || currentVersion.trim().isEmpty()) ? "0" : currentVersion.trim();
             conn.setRequestProperty("User-Agent", "ReadingMaster/" + ver);
@@ -203,15 +202,14 @@ final class Updater {
         return new SemVer(core, pre);
     }
 
+    private static final String VERSION = "[vV]?[0-9]+(?:\\.[0-9]+){1,3}(?:-[0-9a-zA-Z.-]+)?(?:\\+[0-9a-zA-Z.-]+)?";
+
     static String safeHttpsUrl(String url) {
-        if (url == null) return null;
-        String trimmed = url.trim();
-        if (trimmed.length() <= 8) return null;
-        if (!trimmed.regionMatches(true, 0, "https://", 0, 8)) return null;
-        for (int i = 0; i < trimmed.length(); i++) {
-            if (trimmed.charAt(i) <= ' ') return null;
-        }
-        return trimmed;
+        if (RELEASES_URL.equals(url)) return url;
+        if (url == null || url.length() > 300 || !url.startsWith(RELEASES_URL + "/")) return null;
+        String path = url.substring(RELEASES_URL.length());
+        return path.matches("/tag/" + VERSION) ||
+            path.matches("/download/" + VERSION + "/ReadingMaster-" + VERSION + "-android\\.apk") ? url : null;
     }
 
     static Release parseRelease(String json) throws IOException {
@@ -220,31 +218,27 @@ final class Updater {
         if (!(parsed instanceof Map<?, ?> map)) throw new IOException("更新信息格式无效");
         String tag = str(map.get("tag_name"));
         String version = normalizeVersion(tag);
-        if (parseVersion(version) == null) throw new IOException("无法识别最新版本号");
+        if (tag.length() > 80 || !tag.matches(VERSION) || parseVersion(version) == null) throw new IOException("无法识别最新版本号");
         String name = str(map.get("name"));
         String notes = str(map.get("body"));
         String htmlUrl = safeHttpsUrl(str(map.get("html_url")));
-        if (htmlUrl == null) htmlUrl = RELEASES_URL;
+        if (!(RELEASES_URL + "/tag/" + tag).equals(htmlUrl)) htmlUrl = RELEASES_URL;
         boolean draft = bool(map.get("draft"));
         boolean prerelease = bool(map.get("prerelease"));
         String apkUrl = null;
         String apkName = null;
-        int bestScore = -1;
+        String expected = "ReadingMaster-" + version + "-android.apk";
         Object assetsObj = map.get("assets");
         if (assetsObj instanceof List<?> assets) {
             for (Object item : assets) {
                 if (!(item instanceof Map<?, ?> asset)) continue;
                 String aName = str(asset.get("name"));
-                String aUrl = safeHttpsUrl(str(asset.get("browser_download_url")));
-                if (aUrl == null || !aName.toLowerCase(Locale.ROOT).endsWith(".apk")) continue;
-                String lower = aName.toLowerCase(Locale.ROOT);
-                int score = 1;
-                if (lower.contains("readingmaster")) score += 2;
-                if (lower.contains("android")) score += 1;
-                if (score > bestScore) {
-                    bestScore = score;
+                if (!expected.equals(aName)) continue;
+                String aUrl = str(asset.get("browser_download_url"));
+                if ((RELEASES_URL + "/download/" + tag + "/" + expected).equals(aUrl)) {
                     apkUrl = aUrl;
                     apkName = aName;
+                    break;
                 }
             }
         }
@@ -290,19 +284,20 @@ final class Updater {
 
         Object parse() throws IOException {
             skipWs();
-            Object v = value();
+            Object v = value(0);
             skipWs();
             if (pos != s.length()) throw new IOException("更新信息解析失败");
             return v;
         }
 
-        private Object value() throws IOException {
+        private Object value(int depth) throws IOException {
+            if (depth > 32) throw new IOException("更新信息嵌套过深");
             skipWs();
             if (pos >= s.length()) throw new IOException("更新信息不完整");
             char c = s.charAt(pos);
             return switch (c) {
-                case '{' -> object();
-                case '[' -> array();
+                case '{' -> object(depth);
+                case '[' -> array(depth);
                 case '"' -> string();
                 case 't' -> literal("true", Boolean.TRUE);
                 case 'f' -> literal("false", Boolean.FALSE);
@@ -311,7 +306,7 @@ final class Updater {
             };
         }
 
-        private Map<String, Object> object() throws IOException {
+        private Map<String, Object> object(int depth) throws IOException {
             pos++;
             Map<String, Object> map = new LinkedHashMap<>();
             skipWs();
@@ -323,7 +318,7 @@ final class Updater {
                 skipWs();
                 if (pos >= s.length() || s.charAt(pos) != ':') throw new IOException("JSON 缺少冒号");
                 pos++;
-                map.put(key, value());
+                map.put(key, value(depth+1));
                 skipWs();
                 if (pos >= s.length()) throw new IOException("JSON 对象未闭合");
                 char next = s.charAt(pos++);
@@ -332,13 +327,13 @@ final class Updater {
             }
         }
 
-        private List<Object> array() throws IOException {
+        private List<Object> array(int depth) throws IOException {
             pos++;
             List<Object> list = new ArrayList<>();
             skipWs();
             if (pos < s.length() && s.charAt(pos) == ']') { pos++; return list; }
             while (true) {
-                list.add(value());
+                list.add(value(depth+1));
                 skipWs();
                 if (pos >= s.length()) throw new IOException("JSON 数组未闭合");
                 char next = s.charAt(pos++);

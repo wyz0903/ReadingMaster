@@ -31,6 +31,10 @@ final class PageView extends View {
     int previousAnchor=-1;
     private int left,top,width,height;
     private Typeset typeset;
+    private Typeset.Format format;
+    private java.util.concurrent.Future<?> preparing;
+    private int scheduled=-1;
+    private String runningTitle="",folio="",percentage="";
     private float shift;
     private ValueAnimator animation;
     private int previousPage;
@@ -49,6 +53,7 @@ final class PageView extends View {
         anchor=Math.max(0,Math.min(book.position,novel.text.length()-1));
         small.setTextSize(a.dp(12));
         setClickable(true); setFocusable(true);
+        setOnLongClickListener(v->{a.toggleMark();return true;});
         gestures=new GestureDetector(a,new GestureDetector.SimpleOnGestureListener(){
             @Override public boolean onDown(MotionEvent e) { return true; }
             @Override public boolean onSingleTapUp(MotionEvent e) {
@@ -58,21 +63,50 @@ final class PageView extends View {
                 else performClick();
                 return true;
             }
-            @Override public void onLongPress(MotionEvent e) { longPress=true; a.toggleMark(); }
+            @Override public void onLongPress(MotionEvent e) { longPress=true; performLongClick(); }
         });
     }
     @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); post(tick); }
     @Override protected void onDetachedFromWindow() {
-        removeCallbacks(tick); cancelAnimation(); super.onDetachedFromWindow();
+        removeCallbacks(tick); cancelAnimation(); cancelPreparation(); super.onDetachedFromWindow();
     }
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh) { reflow(); }
     void reflow() {
-        cancelAnimation(); cache.clear();
+        cancelAnimation(); cancelPreparation(); cache.clear();
+        format=new Typeset.Format(s);
         left=Math.max(a.dp(s.margin),(getWidth()-a.dp(670))/2);
         top=a.dp(getHeight()<a.dp(420) ? 32 : 47);
         width=getWidth()-2*left; height=getHeight()-top*2;
-        if (width<a.dp(48) || height<a.dp(52)) return;
+        if (width<a.dp(48) || height<a.dp(52)) {typeset=null;return;}
         locate(anchor);
+    }
+    boolean ready() { return typeset!=null; }
+    void recolor() {
+        cancelPreparation();
+        format=new Typeset.Format(s);
+        for(Typeset layout:cache.values()) layout.tint(s);
+        invalidate();
+    }
+    private void cancelPreparation() {
+        if(preparing!=null) preparing.cancel(false);
+        preparing=null;scheduled=-1;
+    }
+    private void prepare(int index) {
+        if(!isAttachedToWindow() || index<0 || index>=novel.chapters.size() ||
+            scheduled==index || cache.containsKey(index)) return;
+        cancelPreparation();
+        scheduled=index;
+        Typeset.Format spec=format;
+        int w=width,h=height;
+        float density=a.density;
+        preparing=Controls.worker.submit(()->{
+            Typeset layout=new Typeset(novel,index,spec,density,w,h);
+            a.runOnUiThread(()->{
+                if(format!=spec || scheduled!=index || !isAttachedToWindow()) return;
+                scheduled=-1;
+                if(!cache.containsKey(index)) cache.put(index,layout);
+            });
+        });
     }
     void go(int pos) { hit=hitEnd=-1; jump(pos); }
     void jump(int pos) {
@@ -88,24 +122,31 @@ final class PageView extends View {
     private Typeset layoutFor(int index) {
         Typeset t=cache.get(index);
         if (t==null) {
-            t=new Typeset(novel,index,s,a.density,width,height);
+            if(index==scheduled) cancelPreparation();
+            t=new Typeset(novel,index,format,a.density,width,height);
             cache.put(index,t);
         }
         return t;
     }
     private void locate(int pos) {
         anchor=Math.max(0,Math.min(pos,novel.text.length()-1));
-        if (width<=0 || height<=0) return;
+        if (width<a.dp(48) || height<a.dp(52)) return;
         chapterIndex=novel.at(anchor);
         typeset=layoutFor(chapterIndex);
         pageIndex=typeset.pageAt(anchor);
         book.position=anchor;
         book.chapter=typeset.chapter.title;
         book.done=page().end>=novel.text.length();
+        runningTitle=TextUtils.ellipsize(pageIndex==0?book.title:book.chapter,small,
+            Math.max(0,width-a.dp(74)),TextUtils.TruncateAt.END).toString();
+        folio=(pageIndex+1)+" / "+typeset.pages.size();
+        percentage=book.percent();
         setContentDescription(book.chapter+"，第 "+(pageIndex+1)+" 页，共 "+typeset.pages.size()+" 页，"+book.percent()
                 +"。"+novel.text.substring(page().start,page().end));
         invalidate();
         a.moved();
+        if(pageIndex+2>=typeset.pages.size()) prepare(chapterIndex+1);
+        else if(pageIndex<=1 && anchor>0) prepare(chapterIndex-1);
     }
     void turn(int dir) {
         if (typeset==null) return;
@@ -157,6 +198,9 @@ final class PageView extends View {
     @Override public boolean performClick() { super.performClick(); a.menu(); return true; }
     @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo node) {
         super.onInitializeAccessibilityNodeInfo(node);
+        node.addAction(new AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK,"阅读菜单"));
+        node.addAction(new AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK,
+                marked()==null?"添加书签":"移除书签"));
         node.setScrollable(true);
         node.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
         node.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
@@ -171,10 +215,8 @@ final class PageView extends View {
         canvas.drawColor(s.paper());
         if(typeset==null || width<=0 || height<=0) return;
         small.setColor(Style.alpha(s.ink(),165));
-        String title=pageIndex==0 ? book.title : book.chapter;
-        String shortTitle=TextUtils.ellipsize(title,small,width-a.dp(74),TextUtils.TruncateAt.END).toString();
         float y=top*0.48f+small.getTextSize()*.32f;
-        canvas.drawText(shortTitle,left,y,small);
+        canvas.drawText(runningTitle,left,y,small);
         if(marked()!=null) {
             float x=left+width-a.dp(61), w=a.dp(11), h=a.dp(20);
             path.reset();path.moveTo(x,0);path.lineTo(x+w,0);path.lineTo(x+w,h);
@@ -185,9 +227,8 @@ final class PageView extends View {
         if(previous!=null && shift!=0) drawPage(canvas,previous.pages.get(previousPage),shift-Math.signum(shift)*getWidth());
         drawPage(canvas,page(),shift);
         float bottom=getHeight()-top*.31f;
-        canvas.drawText((pageIndex+1)+" / "+typeset.pages.size(),left,bottom,small);
-        String proportion=book.percent();
-        canvas.drawText(proportion,left+width-small.measureText(proportion),bottom,small);
+        canvas.drawText(folio,left,bottom,small);
+        canvas.drawText(percentage,left+width-small.measureText(percentage),bottom,small);
         float start=left+a.dp(69), end=left+width-a.dp(55), cy=bottom-a.dp(4);
         if(end>start) {
             paint.setColor(Style.alpha(s.ink(),32));

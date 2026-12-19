@@ -7,12 +7,13 @@ if (signingFile.exists()) signingFile.withInputStream { signing.load(it) }
 android {
     namespace 'app.shanye.reader'
     compileSdk 36
+    buildFeatures { buildConfig true }
     defaultConfig {
         applicationId 'app.shanye.reader'
         minSdk 26
         targetSdk 36
-        versionCode 3
-        versionName '1.1.1'
+        versionCode 4
+        versionName '1.2.0'
         testInstrumentationRunner 'app.shanye.reader.BookChecks'
     }
     signingConfigs {
@@ -27,6 +28,9 @@ android {
     }
     buildTypes {
         release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
             if (signingFile.exists()) signingConfig signingConfigs.personal
         }
     }

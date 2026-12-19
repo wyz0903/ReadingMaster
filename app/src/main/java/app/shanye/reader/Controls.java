@@ -3,13 +3,12 @@ package app.shanye.reader;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
-import android.content.pm.PackageInfo;
-import android.content.pm.PackageManager;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.*;
 import android.text.*;
+import android.text.InputFilter;
 import android.text.style.BackgroundColorSpan;
 import android.view.*;
 import android.view.inputmethod.EditorInfo;
@@ -23,17 +22,26 @@ abstract class Controls extends Ui {
     Library db;
     PageView page;
     FrameLayout menuLayer;
-    private String lastQuery="";
+    private Novel.Matches matches;
+    private int matchIndex;
+    private Future<?> searchTask;
+    private final Runnable saveProgress=()->{
+        if(page!=null) {
+            try { db.save(page.book); changed=false; }
+            catch(android.database.SQLException e) { notice("进度未保存，请检查存储空间"); }
+        }
+    };
     private boolean preview;
     private boolean checkingUpdate;
-    final ExecutorService worker=Executors.newSingleThreadExecutor();
+    // Maintain DB ordering across configuration changes, including long imports.
+    static final ExecutorService worker=new ThreadPoolExecutor(0,1,30,TimeUnit.SECONDS,new LinkedBlockingQueue<>());
     abstract void home();
     abstract void chooseFont();
 
     void read(Library.Loaded loaded) {
         clearViews();
-        lastQuery="";
-        page=new PageView(this,loaded,db.marks(loaded.book));
+        matches=null;
+        page=new PageView(this,loaded,loaded.bookmarks);
         frame(root,page,FULL,FULL,CENTER);
         readingWindow();
         if(!s.store.getBoolean("learned",false)) {
@@ -49,8 +57,27 @@ abstract class Controls extends Ui {
         lp.screenBrightness=s.brightness==0?-1f:Math.max(.025f,s.brightness/100f);
         getWindow().setAttributes(lp);
     }
-    void moved() { if(page!=null) db.save(page.book); }
+    private boolean changed;
+    void moved() {
+        changed=true;
+        root.removeCallbacks(saveProgress);
+        root.postDelayed(saveProgress,250);
+    }
+    void flushProgress() {
+        root.removeCallbacks(saveProgress);
+        if(changed && page!=null) saveProgress.run();
+    }
+    @Override protected void onPause() {
+        flushProgress();
+        super.onPause();
+    }
+    @Override void replaceSheet() {
+        if(searchTask!=null) {searchTask.cancel(true); searchTask=null;}
+        super.replaceSheet();
+    }
     void clearViews() {
+        flushProgress();
+        matches=null;
         replaceSheet(); hideMenu(); root.removeAllViews(); page=null;
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         WindowManager.LayoutParams lp=getWindow().getAttributes();
@@ -86,6 +113,17 @@ abstract class Controls extends Ui {
     }
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int code=event.getKeyCode();
+        if(page!=null && sheet==null && menuLayer==null && event.hasNoModifiers()) {
+            int direction=switch(code) {
+                case KeyEvent.KEYCODE_PAGE_UP,KeyEvent.KEYCODE_DPAD_LEFT -> -1;
+                case KeyEvent.KEYCODE_PAGE_DOWN,KeyEvent.KEYCODE_DPAD_RIGHT,KeyEvent.KEYCODE_SPACE -> 1;
+                default -> 0;
+            };
+            if(direction!=0) {
+                if(event.getAction()==KeyEvent.ACTION_DOWN && event.getRepeatCount()==0) page.turn(direction);
+                return true;
+            }
+        }
         if(page!=null && sheet==null && s.volume &&
            (code==KeyEvent.KEYCODE_VOLUME_UP||code==KeyEvent.KEYCODE_VOLUME_DOWN)) {
             if(event.getAction()==KeyEvent.ACTION_DOWN && event.getRepeatCount()==0) {
@@ -97,19 +135,19 @@ abstract class Controls extends Ui {
         return super.dispatchKeyEvent(event);
     }
     void toggleMark() {
-        if(page==null) return;
+        if(page==null || !page.ready()) return;
         Integer existing=page.marked();
-        if(existing!=null) {
-            db.bookmark(page.book,existing,null);page.marks.remove(existing);notice("已移除书签");
-        } else {
-            int pos=page.page().start;
-            long stamp=System.currentTimeMillis();
-            db.bookmark(page.book,pos,stamp);page.marks.put(pos,stamp);notice("已添加书签");
-        }
+        int pos=existing==null?page.page().start:existing;
+        Long stamp=existing==null?Long.valueOf(System.currentTimeMillis()):null;
+        try {db.bookmark(page.book,pos,stamp);}
+        catch(android.database.SQLException e){notice("无法更新书签，请检查存储空间");return;}
+        if(stamp==null)page.marks.remove(pos);
+        else page.marks.put(pos,stamp);
+        notice(stamp==null?"已移除书签":"已添加书签");
         page.invalidate();hideMenu();
     }
     void menu() {
-        if(page==null) return;
+        if(page==null || !page.ready()) return;
         if(menuLayer!=null) {hideMenu();return;}
         root.setBackgroundColor(s.panel());
         menuLayer=frame(root,new FrameLayout(this),FULL,FULL,CENTER);
@@ -122,21 +160,23 @@ abstract class Controls extends Ui {
         if (page.previousAnchor>=0) {
             in(bar,button(R.drawable.ic_restore,"返回跳转前",()->{page.returnFromJump();hideMenu();}),46,46);
         }
-        in(bar,button(R.drawable.ic_search,"全文搜索",()->search(lastQuery)),46,46);
+        in(bar,link("摘录",s.accent(),this::excerpt),49,44);
+        in(bar,button(R.drawable.ic_search,"全文搜索",()->search(matches==null?"":matches.term)),46,46);
         boolean marked=page.marked()!=null;
         in(bar,button(marked?R.drawable.ic_marked:R.drawable.ic_mark,marked?"移除书签":"添加书签",this::toggleMark),46,46);
 
         LinearLayout bottom=frame(menuLayer,box(false),FULL,WRAP,Gravity.BOTTOM);
         bottom.setBackgroundColor(s.panel()); bottom.setClickable(true);pad(bottom,9,12,9,7);
-        if(page.hit>=0 && !lastQuery.isEmpty()) {
-            LinearLayout matches=in(bottom,box(true),FULL,46);
-            in(matches,button(R.drawable.ic_close,"结束查找",()->{
-                page.hit=page.hitEnd=-1;lastQuery="";page.invalidate();hideMenu();
+        if(page.hit>=0 && matches!=null) {
+            LinearLayout barHits=in(bottom,box(true),FULL,46);
+            in(barHits,button(R.drawable.ic_close,"结束查找",()->{
+                page.hit=page.hitEnd=-1;matches=null;page.invalidate();hideMenu();
             }),42,42);
-            TextView term=in(matches,one(lastQuery,15,s.accent(),true),0,FULL,1);
-            term.setOnClickListener(v->search(lastQuery));
-            in(matches,button(R.drawable.ic_up,"上一个匹配项",()->match(-1)),44,44);
-            in(matches,button(R.drawable.ic_down,"下一个匹配项",()->match(1)),44,44);
+            TextView term=in(barHits,one(matches.term,15,s.accent(),true),0,FULL,1);
+            term.setOnClickListener(v->search(matches.term));
+            in(barHits,one((matchIndex+1)+" / "+matches.size(),12,s.sub(),false),WRAP,FULL);
+            in(barHits,button(R.drawable.ic_up,"上一个匹配项",()->match(-1)),44,44);
+            in(barHits,button(R.drawable.ic_down,"下一个匹配项",()->match(1)),44,44);
             divider(bottom);space(bottom,5);
         }
         LinearLayout info=in(bottom,box(true),FULL,27);pad(info,11,0);
@@ -165,17 +205,49 @@ abstract class Controls extends Ui {
         in(row,tool(R.drawable.ic_mark,"书签",s.main(),()->contents(true)),0,FULL,1);
         in(row,tool(R.drawable.ic_font,"排版",s.main(),this::typography),0,FULL,1);
         in(row,tool(s.dark?R.drawable.ic_sun:R.drawable.ic_moon,s.dark?"日间":"夜间",s.main(),()->{
-            s.dark=!s.dark;refreshStyle();hideMenu();
+            s.dark=!s.dark;refreshColors();hideMenu();
         }),0,FULL,1);
         in(row,tool(R.drawable.ic_tune,"设置",s.main(),this::options),0,FULL,1);
         bottom.setTranslationY(dp(32));bottom.animate().translationY(0).setDuration(140).start();
     }
+    void excerpt() {
+        if(page==null || !page.ready())return;
+        Typeset.Page current=page.page();
+        String passage=page.novel.text.substring(current.start,current.end).trim();
+        Library.Book book=page.book;
+        String source="《"+book.title+"》"+(book.author.isEmpty()?"":" · "+book.author)+" · "+book.chapter;
+        LinearLayout body=panel("本页摘录");
+        in(body,one("长按选择文字，默认复制整页",13,s.sub(),false),FULL,31);
+        ScrollView scroll=in(body,new ScrollView(this),FULL,0,1);
+        TextView text=label(passage,17,s.main(),false);
+        text.setTextIsSelectable(true);
+        text.setTypeface(s.type());text.setLineSpacing(dp(6),1);pad(text,0,9);
+        scroll.addView(text,new ScrollView.LayoutParams(FULL,WRAP));
+        in(body,one(source,13,s.sub(),false),FULL,40);
+        LinearLayout actions=in(body,box(true),FULL,47);
+        for(int i=0;i<2;i++) {
+            boolean credit=i==1;
+            if(credit)space(actions,10);
+            in(actions,pill(credit?"连同出处复制":"复制文字",credit,()->{
+                int a=text.getSelectionStart(),b=text.getSelectionEnd();
+                String quote=a>=0 && b>=0 && a!=b?passage.substring(Math.min(a,b),Math.max(a,b)):passage;
+                android.content.ClipboardManager clipboard=getSystemService(android.content.ClipboardManager.class);
+                try {
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("摘录",credit?quote+"\n——"+source:quote));
+                    closeSheet();
+                    if(Build.VERSION.SDK_INT<33) notice("摘录已复制");
+                } catch(SecurityException e) {notice("无法访问剪贴板");}
+            }),0,FULL,1);
+        }
+        showSheet(body,Math.round(usableHeight()*.78f));
+    }
     private void match(int direction) {
-        String text=page.novel.text;
-        int i=direction>0?text.indexOf(lastQuery,page.hitEnd):text.lastIndexOf(lastQuery,page.hit-1);
-        if(i<0) {notice(direction>0?"没有下一处匹配":"没有上一处匹配");return;}
+        int next=matchIndex+direction;
+        if(next<0 || next>=matches.size()) {notice(direction>0?"没有下一处匹配":"没有上一处匹配");return;}
         int before=page.previousAnchor;
-        page.hit=i;page.hitEnd=i+lastQuery.length();page.jump(i);
+        page.hit=matches.offset(matchIndex=next);
+        page.hitEnd=page.hit+matches.term.length();
+        page.jump(page.hit);
         page.previousAnchor=before;hideMenu();
     }
     void chapterBy(int delta) {
@@ -183,15 +255,15 @@ abstract class Controls extends Ui {
         if(i>=0 && i<page.novel.chapters.size()) {page.go(page.novel.chapters.get(i).start);hideMenu();}
         else notice(delta<0?"已经是第一章":"已经是最后一章");
     }
-    ListView rows(LinearLayout parent, List<Integer> values, IntFunction<View> build) {
+    ListView rows(LinearLayout parent, IntSupplier size, IntFunction<View> build) {
         ListView list=in(parent,new ListView(this),FULL,0,1);
         list.setDivider(null);list.setVerticalScrollBarEnabled(true);
         list.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         list.setAdapter(new BaseAdapter(){
-            @Override public int getCount(){return values.size();}
-            @Override public Object getItem(int pos){return values.get(pos);}
-            @Override public long getItemId(int pos){return values.get(pos);}
-            @Override public View getView(int pos,View old,ViewGroup group){return build.apply(values.get(pos));}
+            @Override public int getCount(){return size.getAsInt();}
+            @Override public Object getItem(int pos){return pos;}
+            @Override public long getItemId(int pos){return pos;}
+            @Override public View getView(int pos,View old,ViewGroup group){return build.apply(pos);}
         });
         return list;
     }
@@ -226,7 +298,8 @@ abstract class Controls extends Ui {
                 query.setImeOptions(EditorInfo.IME_ACTION_DONE);
                 space(body,8);
             }
-            ListView list=rows(body,values,i->{
+            ListView list=rows(body,values::size,index->{
+                int i=values.get(index);
                 LinearLayout item=box(true);
                 if (!marks) {
                     Novel.Chapter ch=novel.chapters.get(i);
@@ -300,57 +373,94 @@ abstract class Controls extends Ui {
         LinearLayout row=in(body,box(true),FULL,42);
         EditText edit=in(row,input("查找书中内容",q),0,FULL,1);
         edit.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        edit.setFilters(new InputFilter[]{new InputFilter.LengthFilter(200)});
         space(row,8);
         TextView go=in(row,link("搜索",s.accent(),()->{}),48,FULL);
-        TextView message=in(body,one("《"+page.book.title+"》",13,s.sub(),false),FULL,44);
-        ArrayList<Integer> results=new ArrayList<>();
+        LinearLayout summary=in(body,box(true),FULL,48);
         PageView target=page;
         Novel novel=target.novel;
-        String[] key={q};
-        ListView list=rows(body,results,offset->{
+        String caption="《"+page.book.title+"》";
+        TextView message=in(summary,one(caption,13,s.sub(),false),0,FULL,1);
+        boolean chapter=matches!=null && matches.scope==page.chapterIndex;
+        TextView scope=in(summary,pill(chapter?"本章":"全书",false,()->{}),68,34);
+        scope.setSelected(chapter);
+        class Results {
+            Novel.Matches data;
+            int serial;
+            int count(){return data==null?0:data.size();}
+        }
+        Results results=new Results();
+        ListView list=rows(body,results::count,index->{
+            Novel.Matches data=results.data;
+            int offset=data.offset(index);
             LinearLayout item=box(false);pad(item,0,9);
-            String chapter=novel.chapters.get(novel.at(offset)).title;
-            in(item,one(chapter,13,s.accent(),true),FULL,24);
+            String title=novel.chapters.get(novel.at(offset)).title;
+            in(item,one((index+1)+"  ·  "+title,13,s.accent(),true),FULL,24);
             int start=Math.max(0,offset-14);
-            String sample=novel.text.substring(start,Math.min(novel.text.length(),offset+key[0].length()+40)).replace('\n',' ');
-            SpannableString span=new SpannableString(sample);
-            span.setSpan(new BackgroundColorSpan(s.dark?0xff695627:0xffffde96),offset-start,offset-start+key[0].length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if(start>0 && Character.isLowSurrogate(novel.text.charAt(start))) start--;
+            int end=Math.min(novel.text.length(),offset+data.term.length()+40);
+            if(end<novel.text.length() && Character.isLowSurrogate(novel.text.charAt(end))) end--;
+            SpannableString span=new SpannableString(novel.text.substring(start,end).replace('\n',' '));
+            span.setSpan(new BackgroundColorSpan(s.dark?0xff695627:0xffffde96),offset-start,
+                    offset-start+data.term.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             TextView text=in(item,label("",15,s.main(),false),FULL,WRAP);
             text.setText(span);text.setMaxLines(3);text.setLineSpacing(dp(4),1);text.setEllipsize(TextUtils.TruncateAt.END);
             space(item,12);divider(item);
             clickable(item,0,8,()->{
-                lastQuery=key[0];
-                closeSheet();target.hit=offset;target.hitEnd=offset+lastQuery.length();target.jump(offset);
+                if(page!=target || data!=results.data)return;
+                matches=data;matchIndex=index;
+                closeSheet();target.hit=offset;target.hitEnd=offset+data.term.length();target.jump(offset);
             });
             return item;
         });
         Runnable run=()->{
             String term=edit.getText().toString().trim();
             if(term.isEmpty()) {notice("请输入关键词");return;}
-            keyboard(null);message.setText("查找中…");key[0]=term;
-            results.clear();((BaseAdapter)list.getAdapter()).notifyDataSetChanged();
-            worker.execute(()->{
-                ArrayList<Integer> found=new ArrayList<>();
-                int total=0;
-                for(int i=0;(i=novel.text.indexOf(term,i))!=-1;i+=term.length()) {
-                    total++;
-                    if(found.size()<1000) found.add(i);
-                }
-                int count=total;
+            keyboard(null);
+            int section=scope.isSelected()?target.chapterIndex:-1;
+            int request=++results.serial;
+            if(searchTask!=null) searchTask.cancel(true);
+            message.setText("查找中…");results.data=null;
+            BaseAdapter adapter=(BaseAdapter)list.getAdapter();
+            adapter.notifyDataSetChanged();
+            Novel.Matches cached=matches;
+            searchTask=worker.submit(()->{
+                Novel.Matches found=cached!=null && cached.scope==section && cached.term.equals(term)
+                    ?cached:novel.new Matches(term,section);
                 runOnUiThread(()->{
-                    if(page!=target || !edit.isAttachedToWindow() || !term.equals(key[0])) return;
-                    results.clear();results.addAll(found);
-                    message.setText(count==0?"没有匹配的文字":"找到 "+count+" 处"+(count>1000?"，显示前 1000 处":""));
-                    ((BaseAdapter)list.getAdapter()).notifyDataSetChanged();list.setSelection(0);
+                    if(page!=target || !edit.isAttachedToWindow() || request!=results.serial) return;
+                    results.data=found;
+                    message.setText(found.size()==0?"没有匹配的文字":"找到 "+found.size()+" 处");
+                    adapter.notifyDataSetChanged();
+                    list.setSelection(found==matches?matchIndex:0);
                 });
             });
         };
+        edit.addTextChangedListener(new Typing(){
+            @Override public void afterTextChanged(Editable changed) {
+                if(searchTask!=null) {searchTask.cancel(true);searchTask=null;}
+                results.serial++;
+                if(results.data!=null) {
+                    results.data=null;
+                    ((BaseAdapter)list.getAdapter()).notifyDataSetChanged();
+                }
+                message.setText(caption);
+            }
+        });
+        scope.setOnClickListener(v->{
+            scope.setSelected(!scope.isSelected());
+            scope.setText(scope.isSelected()?"本章":"全书");
+            if(edit.length()>0) run.run();
+        });
         go.setOnClickListener(v->run.run());
         edit.setOnEditorActionListener((v,id,event)->{run.run();return true;});
         showSheet(body,Math.round(usableHeight()*.83f));
         if(q.isEmpty()) keyboard(edit);else run.run();
     }
-
+    private void refreshColors() {
+        s.save(); readingWindow();page.recolor();
+        if(sheet!=null) backdrop(preview);
+    }
     void refreshStyle() {
         s.save();
         readingWindow();page.reflow();page.invalidate();
@@ -415,7 +525,7 @@ abstract class Controls extends Ui {
                 boolean night=index==5;
                 if(!night) s.paper=index;
                 s.dark=night;
-                refreshStyle();typography();
+                refreshColors();typography();
             });
             chip.setFocusable(false);chip.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
@@ -514,9 +624,9 @@ abstract class Controls extends Ui {
     }
     void instructions() {
         LinearLayout body=panel("操作说明","返回设置",this::backToSettings);
-        String[][] tips={{"翻页","点左右两侧，或上下、左右滑动"},{"菜单","轻点页面中央"},{"书签","长按正文添加或移除书签"},
-                {"查词","点放大镜，选择匹配的段落"},{"跳回原处","跳转后点菜单上方的时钟图标"},{"字体","点排版中的字体，可导入本地字体"},
-                {"亮度","滑到最左端跟随系统"},{"默认值","在阅读设置中保存你常用的设置"}};
+        String[][] tips={{"翻页","点左右两侧，或上下、左右滑动"},{"按键","方向键、翻页键或空格键翻页"},{"菜单","轻点页面中央"},{"书签","长按正文添加或移除书签"},
+                {"搜索","可查全书或本章，在菜单切换上一处、下一处"},{"摘录","长按选字，可连同书名、作者和章节复制"},{"跳回原处","跳转后点菜单上方的时钟图标"},{"字体","点排版中的字体，可导入本地字体"},
+                {"书架","点排序文字筛选书籍，点加号可批量导入"},{"亮度","滑到最左端跟随系统"},{"默认值","在阅读设置中保存你常用的设置"}};
         for(String[] tip:tips) {
             LinearLayout row=in(body,box(true),FULL,WRAP);
             pad(row,0,11);
@@ -527,20 +637,7 @@ abstract class Controls extends Ui {
         space(body,8);showSheet(body,WRAP);
     }
     void backToSettings() { options(); }
-    String appVersion() {
-        try {
-            PackageManager pm=getPackageManager();
-            PackageInfo info=Build.VERSION.SDK_INT>=33
-                    ? pm.getPackageInfo(getPackageName(),PackageManager.PackageInfoFlags.of(0))
-                    : legacyPackageInfo(pm);
-            if(info!=null && info.versionName!=null && !info.versionName.isEmpty()) return info.versionName;
-        } catch (PackageManager.NameNotFoundException ignored) { }
-        return "1.1.1";
-    }
-    @SuppressWarnings("deprecation")
-    private PackageInfo legacyPackageInfo(PackageManager pm) throws PackageManager.NameNotFoundException {
-        return pm.getPackageInfo(getPackageName(),0);
-    }
+    String appVersion() { return BuildConfig.VERSION_NAME; }
     private AlertDialog.Builder dialogBuilder() {
         return new AlertDialog.Builder(this,
                 s.dark ? android.R.style.Theme_Material_Dialog_Alert : android.R.style.Theme_Material_Light_Dialog_Alert);
@@ -556,7 +653,7 @@ abstract class Controls extends Ui {
                 runOnUiThread(()->{
                     checkingUpdate=false;
                     if(isFinishing() || isDestroyed()) return;
-                    if(!release.draft && Updater.isNewer(current,release.version)) {
+                    if(!release.draft && !release.prerelease && Updater.isNewer(current,release.version)) {
                         StringBuilder msg=new StringBuilder();
                         msg.append("当前版本：v").append(current)
                            .append("\n最新版本：v").append(release.version);

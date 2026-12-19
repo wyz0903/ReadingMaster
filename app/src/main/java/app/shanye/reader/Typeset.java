@@ -57,6 +57,16 @@ final class Typeset {
             }
         }
     }
+    /** Captured on the UI thread before preparing an adjacent chapter. */
+    static final class Format {
+        final int size,leading,gap,ink,quote,source;
+        final boolean bold,indent,epigraph;
+        final Typeface type;
+        Format(Style s) {
+            size=s.size;leading=s.leading;gap=s.gap;ink=s.ink();quote=s.quote();source=s.source();
+            bold=s.bold;indent=s.indent;epigraph=s.epigraph;type=s.type();
+        }
+    }
     final ArrayList<Page> pages = new ArrayList<>();
     final Novel.Chapter chapter;
     private final int width,height,paragraph,indent,headGap,inset;
@@ -67,22 +77,26 @@ final class Typeset {
     private final TextPaint heading = new TextPaint(Paint.ANTI_ALIAS_FLAG|Paint.SUBPIXEL_TEXT_FLAG);
     private final TextPaint quote = new TextPaint(Paint.ANTI_ALIAS_FLAG|Paint.SUBPIXEL_TEXT_FLAG);
     private final TextPaint credit = new TextPaint(Paint.ANTI_ALIAS_FLAG|Paint.SUBPIXEL_TEXT_FLAG);
+    private final Paint.FontMetricsInt metrics=new Paint.FontMetricsInt();
     Typeset(Novel book, int index, Style style, float density, int width, int height) {
+        this(book,index,new Format(style),density,width,height);
+    }
+    Typeset(Novel book, int index, Format style, float density, int width, int height) {
         chapter = book.chapters.get(index);
         this.width=width; this.height=height;this.density=density;
         inset=Math.min(Math.round(13*density),width/12);
-        body.setColor(style.ink());
+        body.setColor(style.ink);
         body.setTextSize(style.size*density);
-        body.setTypeface(style.type());
+        body.setTypeface(style.type);
         body.setTextLocale(Locale.SIMPLIFIED_CHINESE);
         body.setFakeBoldText(style.bold);
         heading.set(body);
         heading.setTextSize(Math.min(style.size+5,30)*density);
         heading.setFakeBoldText(true);
         quote.set(body);
-        quote.setColor(style.quote());
+        quote.setColor(style.quote);
         quote.setTextSize(Math.max(13f,style.size*.90f)*density);
-        credit.set(quote);credit.setColor(style.source());
+        credit.set(quote);credit.setColor(style.source);
         credit.setTextSize(Math.max(12f,style.size*.76f)*density);
         credit.setFakeBoldText(false);
         leading=style.leading/100f;
@@ -95,8 +109,8 @@ final class Typeset {
             append(chapter.title,chapter.start,Kind.TITLE,false);
         }
         for (int start=chapter.body;start<chapter.end;) {
-            int newline=book.text.indexOf('\n',start);
-            int end=newline<0 ? chapter.end : Math.min(newline,chapter.end);
+            int end=start;
+            while(end<chapter.end && book.text.charAt(end)!='\n')end++;
             if (end>start) {
                 String line=book.text.substring(start,end);
                 boolean begins = start == 0 || book.text.charAt(start-1)=='\n';
@@ -119,9 +133,9 @@ final class Typeset {
             styled.setSpan(new LeadingMarginSpan.Standard(indent,0),0,text.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             content=styled;
         }
-        Paint.FontMetricsInt m=paint.getFontMetricsInt();
+        paint.getFontMetricsInt(metrics);
         float spacing=title?1.38f:isCredit?1.42f:kind==Kind.QUOTE?Math.max(1.35f,leading-.08f):leading;
-        int extra=Math.max(0,Math.round(paint.getTextSize()*spacing) - (m.descent-m.ascent));
+        int extra=Math.max(0,Math.round(paint.getTextSize()*spacing) - (metrics.descent-metrics.ascent));
         if(isCredit) y+=Math.round(5*density);
         StaticLayout.Builder builder = StaticLayout.Builder.obtain(content,0,content.length(),paint,width-x)
             .setAlignment(isCredit?Layout.Alignment.ALIGN_OPPOSITE:Layout.Alignment.ALIGN_NORMAL).setIncludePad(false)
@@ -133,28 +147,39 @@ final class Typeset {
             builder.setJustificationMode(LineBreaker.JUSTIFICATION_MODE_INTER_CHARACTER);
         StaticLayout layout=builder.build();
         Page page=pages.get(pages.size()-1);
-        Block block=null;
-        for(int i=0;i<layout.getLineCount();i++) {
-            int lineHeight=layout.getLineTop(i+1)-layout.getLineTop(i);
-            if (y+lineHeight>height && !page.blocks.isEmpty()) {
-                int start=offset+layout.getLineStart(i);
-                page.end=start;
-                page=new Page(start);
-                pages.add(page);
-                block=null;
+        int count=layout.getLineCount();
+        for(int first=0;first<count;) {
+            int base=layout.getLineTop(first),end=first;
+            while(end<count && y+layout.getLineTop(end+1)-base<=height) end++;
+            // Avoid stranding one line of a paragraph at either page edge.
+            if(end<count && !page.blocks.isEmpty() && end-first<=1) end=first;
+            if(end==first && !page.blocks.isEmpty()) {
+                int pos=offset+layout.getLineStart(first);
+                page.end=pos;page=new Page(pos);pages.add(page);
+                y=0;
+                continue;
+            }
+            if(end==first) end++;
+            if(end==count-1 && end-first>=3) end--;
+            Block block=new Block(layout,offset,first,x,y,kind);
+            block.endLine=end;
+            page.blocks.add(block);
+            y=block.bottom();
+            first=end;
+            if(first<count) {
+                int pos=offset+layout.getLineStart(first);
+                page.end=pos;page=new Page(pos);pages.add(page);
                 y=0;
             }
-            if (block==null) {
-                block=new Block(layout,offset,i,x,y,kind);
-                page.blocks.add(block);
-            }
-            block.endLine=i+1;
-            y+=lineHeight;
         }
         if(title) y+=headGap;
         else if(isCredit) y+=Math.max(headGap,paragraph)+Math.round(5*density);
         else if(kind==Kind.QUOTE) y+=extra+Math.min(paragraph,Math.round(3*density));
         else y+=extra+paragraph;
+    }
+    void tint(Style s) {
+        body.setColor(s.ink());heading.setColor(s.ink());
+        quote.setColor(s.quote());credit.setColor(s.source());
     }
     int pageAt(int anchor) {
         int lo=0,hi=pages.size();

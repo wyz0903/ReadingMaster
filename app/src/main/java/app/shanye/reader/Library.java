@@ -1,6 +1,7 @@
 package app.shanye.reader;
 
 import android.content.*;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.database.sqlite.*;
 import android.net.Uri;
@@ -17,7 +18,7 @@ final class Library extends SQLiteOpenHelper {
     final Context app;
     final File dir;
     static final class Book {
-        String id,title,author,encoding,chapter;
+        String id,title,author,encoding,chapter,searchKey;
         int chars,parts,size,position;
         long lastRead;
         boolean done;
@@ -40,6 +41,7 @@ final class Library extends SQLiteOpenHelper {
         final Book book;
         final Novel novel;
         final boolean duplicate;
+        TreeMap<Integer,Long> bookmarks;
         Loaded(Book b, Novel n, boolean d) { book = b; novel = n; duplicate = d; }
     }
     Library(Context context) {
@@ -72,29 +74,54 @@ final class Library extends SQLiteOpenHelper {
         } catch (RuntimeException ignored) { }
         return fallback;
     }
-    byte[] bytes(Uri uri, int limit) throws IOException {
+    private AssetFileDescriptor source(Uri uri, int limit) throws IOException {
         if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()))
             throw new IOException("请通过系统文件选择器打开文件");
-        try (InputStream input = app.getContentResolver().openInputStream(uri);
-             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            if (input == null) throw new IOException("无法读取文件");
-            byte[] buf = new byte[32768];
-            int n;
-            while ((n = input.read(buf)) != -1) {
-                if (out.size()+n > limit) throw new IOException("单个文件不能超过 "+limit/1024/1024+" MB");
-                out.write(buf,0,n);
+        AssetFileDescriptor fd=app.getContentResolver().openAssetFileDescriptor(uri,"r");
+        if(fd==null) throw new IOException("无法读取文件");
+        if(fd.getLength()>limit) {
+            fd.close();throw tooLarge(limit);
+        }
+        return fd;
+    }
+    private static IOException tooLarge(int limit) {
+        return new IOException("单个文件不能超过 "+limit/1024/1024+" MiB");
+    }
+    private static void copy(InputStream input, OutputStream out, int limit) throws IOException {
+        byte[] buf=new byte[32768];
+        int n,total=0;
+        while((n=input.read(buf))!=-1) {
+            if((total+=n)>limit)throw tooLarge(limit);
+            out.write(buf,0,n);
+        }
+    }
+    void copyFont(Uri uri, File target) throws IOException {
+        int limit=48*1024*1024;
+        try(AssetFileDescriptor fd=source(uri,limit);InputStream in=fd.createInputStream();
+            OutputStream out=new FileOutputStream(target)) {copy(in,out,limit);}
+    }
+    private byte[] bytes(Uri uri) throws IOException {
+        try(AssetFileDescriptor fd=source(uri,Novel.LIMIT);InputStream input=fd.createInputStream()) {
+            long length=fd.getLength();
+            if(length>0 && length<=Novel.LIMIT) {
+                byte[] data=new byte[(int)length];
+                new DataInputStream(input).readFully(data);
+                if(input.read()!=-1)throw new IOException("文件已变动，请重新选择");
+                return data;
             }
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            copy(input,out,Novel.LIMIT);
             return out.toByteArray();
         }
     }
-    Loaded add(Uri uri, int encoding) throws Exception {
+    Loaded add(Uri uri, int encoding, boolean batch) throws Exception {
         String name = name(uri,"未命名.txt");
-        Novel.Decoded d = Novel.decode(bytes(uri,Novel.LIMIT),encoding);
+        Novel.Decoded d = Novel.decode(bytes(uri),encoding);
         Novel novel = Novel.read(d.text,name);
         byte[] body = novel.text.getBytes(StandardCharsets.UTF_8);
         byte[] hash = MessageDigest.getInstance("SHA-256").digest(body);
-        StringBuilder hex = new StringBuilder();
-        for(byte x: hash) hex.append(String.format(Locale.US,"%02x",x & 255));
+        StringBuilder hex = new StringBuilder(hash.length*2);
+        for(byte x: hash) hex.append(Character.forDigit((x&255)>>>4,16)).append(Character.forDigit(x&15,16));
         String id = hex.toString();
         Book previous = get(id);
         File file = new File(dir,id);
@@ -110,18 +137,32 @@ final class Library extends SQLiteOpenHelper {
         values.put("id",id); values.put("title",novel.title); values.put("author",novel.author);
         values.put("encoding",d.encoding); values.put("chars",novel.characters);
         values.put("parts",novel.chapters.size()); values.put("size",novel.text.length());
-        values.put("chapter",novel.chapters.get(0).title); values.put("last_read",System.currentTimeMillis());
+        values.put("chapter",novel.chapters.get(0).title); values.put("last_read",batch?0:System.currentTimeMillis());
         getWritableDatabase().insertOrThrow("books",null,values);
         return new Loaded(get(id),novel,false);
+    }
+    Loaded withBookmarks(Loaded loaded) {
+        loaded.bookmarks=marks(loaded.book);
+        return loaded;
+    }
+    private String cachedId;
+    private java.lang.ref.WeakReference<Novel> cached=new java.lang.ref.WeakReference<>(null);
+    void remember(Loaded loaded) {
+        cachedId=loaded.book.id;
+        cached=new java.lang.ref.WeakReference<>(loaded.novel);
     }
     Loaded load(String id) throws IOException {
         Book book = get(id);
         if (book == null) throw new IOException("书籍不存在");
-        Novel n = new Novel(new String(Files.readAllBytes(new File(dir,book.id).toPath()), StandardCharsets.UTF_8));
+        File file=new File(dir,book.id);
+        if(!file.isFile()) throw new IOException("书籍副本缺失，请从原文件重新导入");
+        Novel n=id.equals(cachedId)?cached.get():null;
+        if(n==null) n=new Novel(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
         return new Loaded(book,n,false);
     }
     void remove(Book b) {
         getWritableDatabase().delete("books","id=?",new String[]{b.id});
+        if(b.id.equals(cachedId))cached.clear();
         new File(dir,b.id).delete();
     }
     void rename(Book b, String title, String author) {
