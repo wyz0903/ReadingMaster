@@ -260,17 +260,7 @@ public final class MainActivity extends Controls {
     private int stateFilter,sort;
     private String query="";
     private void sortOptions() {
-        LinearLayout body=panel("整理书架");
-        LinearLayout tabs=in(body,box(true),FULL,43);
-        for(int i=0;i<STATES.length;i++) {
-            if(i>0)space(tabs,5);
-            int index=i;
-            in(tabs,pill(STATES[i],i==stateFilter,()->{
-                stateFilter=index;closeSheet();populate(query);
-            }),0,FULL,1);
-        }
-        space(body,18);divider(body);
-        in(body,one("排列顺序",13,s.sub(),false),FULL,40);
+        LinearLayout body=panel("排列顺序");
         for(int i=0;i<ORDERS.length;i++) {
             int index=i;
             TextView option=in(body,one(ORDERS[i],16,i==sort?s.accent():s.main(),false),FULL,49);
@@ -288,13 +278,13 @@ public final class MainActivity extends Controls {
         query=key;
         if(books==null)return;
         shelf.removeAllViews();
-        String term=fold(key);
+        String[] terms=fold(key).trim().split("\\s+");
         ArrayList<Library.Book> matches=new ArrayList<>(books.size());
-        for(Library.Book b:books) {
+        booksLoop: for(Library.Book b:books) {
             if(stateFilter!=0 && stateFilter!=(b.done?3:b.position==0?1:2))continue;
-            if(!term.isEmpty()) {
+            if(!key.isEmpty()) {
                 if(b.searchKey==null)b.searchKey=fold(b.title+" "+b.author);
-                if(!b.searchKey.contains(term))continue;
+                for(String term:terms)if(!b.searchKey.contains(term))continue booksLoop;
             }
             matches.add(b);
         }
@@ -303,16 +293,26 @@ public final class MainActivity extends Controls {
             matches.sort((l,r)->collator.compare(l.title,r.title));
         } else if(sort==2) matches.sort((l,r)->Integer.compare(r.permille(),l.permille()));
         if(books.isEmpty()&&!searching) {empty();scroll.setAdapter(null);return;}
-        if(!searching) {recent(books.get(0));space(shelf,13);}
+        if(!searching && stateFilter==0) {recent(books.get(0));space(shelf,13);}
+        LinearLayout filters=in(shelf,box(true),FULL,44);
+        for(int i=0;i<STATES.length;i++){
+            int index=i;
+            TextView tab=in(filters,one(STATES[i],15,i==stateFilter?s.accent():s.sub(),i==stateFilter),0,FULL,1);
+            tab.setGravity(CENTER);
+            tab.setSelected(i==stateFilter);
+            clickable(tab,i==stateFilter?s.tint():0,9,()->{
+                if(stateFilter!=index) {stateFilter=index;populate(query);}
+            });
+        }
         LinearLayout caption=in(shelf,box(true),FULL,46);
-        String label=stateFilter>0?STATES[stateFilter]:searching?"搜索结果":"书架";
+        String label=searching?"搜索结果":"书架";
         in(caption,one(label,18,s.main(),true),WRAP,FULL);
         space(caption,8);
         in(caption,one(matches.size()+" 本",13,s.sub(),false),0,FULL,1);
         TextView order=in(caption,link(ORDERS[sort],stateFilter>0?s.accent():s.sub(),this::sortOptions),WRAP,44);
         order.setCompoundDrawables(null,null,icon(R.drawable.ic_down,14,s.sub()),null);
         order.setCompoundDrawablePadding(dp(4));
-        order.setContentDescription("筛选与排序，"+STATES[stateFilter]+"，"+ORDERS[sort]);
+        order.setContentDescription("排列顺序，"+ORDERS[sort]);
         in(caption,button(s.grid?R.drawable.ic_list:R.drawable.ic_grid,s.grid?"列表视图":"网格视图",()->{
             s.grid=!s.grid;s.save();populate(key);
         }),44,44);
