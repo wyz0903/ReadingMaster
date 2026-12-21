@@ -272,7 +272,7 @@ abstract class Controls extends Ui {
         tab.setGravity(Gravity.CENTER_HORIZONTAL);tab.setSelected(selected);
         in(tab,one(text,selected?18:16,selected?s.main():s.sub(),selected),WRAP,43);
         View line=in(tab,new View(this),22,2);
-        if(selected)line.setBackground(shape(s.accent(),2));
+        if(selected)line.setBackground(shape(Style.AMBER,2));
         clickable(tab,0,6,action);space(top,19);
     }
     void contents(boolean marks) {

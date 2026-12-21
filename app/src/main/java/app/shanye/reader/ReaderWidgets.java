@@ -29,7 +29,7 @@ final class ReaderWidgets {
             Style style=host.s;
             p.setColor(style.track());
             canvas.drawRoundRect(x0,y-w,x1,y+w,w,w,p);
-            p.setColor(style.accent());
+            p.setColor(Style.AMBER);
             canvas.drawRoundRect(x0,y-w,x,y+w,w,w,p);
             float radius=(isPressed()?9.3f:8f)*d;
             if(isPressed() || (isFocused() && !isInTouchMode())) {
@@ -64,11 +64,11 @@ final class ReaderWidgets {
         }
         @Override protected void onDraw(Canvas canvas) {
             float d=host.density,y=getHeight()/2f,right=getWidth(),left=right-39*d;
-            paint.setColor(Style.mix(host.s.track(),host.s.accent(),t));
+            paint.setColor(Style.mix(host.s.track(),Style.AMBER,t));
             canvas.drawRoundRect(left,y-d*11.5f,right,y+d*11.5f,12*d,12*d,paint);
             float x=left+(11.5f+16*t)*d;
             paint.setColor(0x18000000);canvas.drawCircle(x,y+d*.75f,d*9.6f,paint);
-            paint.setColor(Color.WHITE);canvas.drawCircle(x,y,d*9.25f,paint);
+            paint.setColor(Style.mix(Color.WHITE,host.s.onAccent(),t));canvas.drawCircle(x,y,d*9.25f,paint);
         }
     }
 

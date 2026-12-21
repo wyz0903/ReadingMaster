@@ -9,7 +9,7 @@ final class Style extends ReadingProfile {
     static final String[] PAPERS={"素白","暖纸","松绿","雾蓝","暮灰","夜间"};
     static final int[] BG={0xfffcfcfa,0xfff6efdd,0xffe2ecdf,0xffe2ebf1,0xffd4d2cd,0xff161b1d};
     static final int[] FG={0xff282c2a,0xff3a3026,0xff24362f,0xff24333c,0xff2f3132,0xffb7b8b1};
-    private static final int[] QUOTE={0xff446864,0xff826038,0xff346355,0xff405e79,0xff565069,0xff98b5ae};
+    private static final int[] QUOTE={0xff805317,0xff826038,0xff346355,0xff405e79,0xff565069,0xffdfba82};
     final SharedPreferences store;
     private final SharedPreferences defaults;
     private final File dir;
@@ -78,9 +78,10 @@ final class Style extends ReadingProfile {
     int faint() { return dark?0xff868c91:0xff93999d; }
     int line() { return dark?0xff34373a:0xffe9eae8; }
     int track() { return dark?0xff45494d:0xffdfe3e4; }
-    int accent() { return dark?0xff87caba:0xff1b7468; }
-    int tint() { return dark?0xff273c38:0xffeef6f3; }
-    int onAccent() { return dark?0xff112c29:0xffffffff; }
+    static final int AMBER=0xffefab50;
+    int accent() { return dark?AMBER:0xff794600; }
+    int tint() { return dark?0xff392d1f:0xfffff1d5; }
+    int onAccent() { return 0xff2c1c0a; }
     int warn() { return dark?0xffefa699:0xffb44438; }
     static int alpha(int rgb,int value) { return (rgb&0xffffff)|(value<<24); }
     static int mix(int a,int b,float t) {

@@ -297,10 +297,10 @@ public final class MainActivity extends Controls {
         LinearLayout filters=in(shelf,box(true),FULL,44);
         for(int i=0;i<STATES.length;i++){
             int index=i;
-            TextView tab=in(filters,one(STATES[i],15,i==stateFilter?s.accent():s.sub(),i==stateFilter),0,FULL,1);
+            TextView tab=in(filters,one(STATES[i],15,i==stateFilter?s.onAccent():s.sub(),i==stateFilter),0,FULL,1);
             tab.setGravity(CENTER);
             tab.setSelected(i==stateFilter);
-            clickable(tab,i==stateFilter?s.tint():0,9,()->{
+            clickable(tab,i==stateFilter?Style.AMBER:0,9,()->{
                 if(stateFilter!=index) {stateFilter=index;populate(query);}
             });
         }
@@ -349,7 +349,7 @@ public final class MainActivity extends Controls {
         frame(hero,new Artwork(this,null),FULL,FULL,CENTER);
         LinearLayout words=frame(hero,box(false),FULL,FULL,CENTER);pad(words,24,25);
         in(words,one("本地书架",23,0xfffcf8e8,true),FULL,42);
-        in(words,one("随时接着读",15,0xffe6efe5,false),FULL,30);
+        in(words,one("随时接着读",15,0xffffedcc,false),FULL,30);
         space(shelf,38);
         TextView txt=in(shelf,label("书架还是空的",19,s.main(),true),FULL,39);txt.setGravity(CENTER);
         TextView sub=in(shelf,label("导入本地 TXT，随时接着读",14,s.sub(),false),FULL,30);sub.setGravity(CENTER);
@@ -386,7 +386,7 @@ public final class MainActivity extends Controls {
         bar.setBackground(shape(s.track(),1));
         int filled=Math.max(7,b.permille());
         View progress=in(bar,new View(this),0,FULL,filled);
-        progress.setBackground(shape(s.accent(),1));
+        progress.setBackground(shape(Style.AMBER,1));
         in(bar,new Space(this),0,FULL,1000-filled);
         space(text,4);
     }

@@ -128,7 +128,7 @@ abstract class Ui extends Activity {
     TextView pill(String text,boolean active,Runnable action) {
         TextView t=one(text,15,active?s.onAccent():s.main(),false);
         t.setGravity(CENTER); pad(t,11,0);
-        clickable(t,active?s.accent():s.base(),9,action);
+        clickable(t,active?Style.AMBER:s.base(),9,action);
         return t;
     }
     TextView link(String text,int color,Runnable action) {

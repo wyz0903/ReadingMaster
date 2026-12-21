@@ -28,10 +28,10 @@ final class Artwork extends View {
 
     }
     private void landscape(Canvas c) {
-        fill(Color.WHITE);gradient(0xff214f4a,0xff528276,185);c.drawRect(0,0,350,200,p);p.setShader(null);
-        fill(0xffefcb92);c.drawCircle(292,42,19,p);
+        fill(Color.WHITE);gradient(0xff684126,0xffd99550,185);c.drawRect(0,0,350,200,p);p.setShader(null);
+        fill(0xffffda86);c.drawCircle(292,42,19,p);
         for(int i=0;i<4;i++) {
-            fill(new int[]{0xff639082,0xff42786e,0xff275d55,0xff18473f}[i]);
+            fill(new int[]{0xffbd8346,0xff96562c,0xff714123,0xff4a2b1a}[i]);
             path.reset();path.moveTo(0,200);
             Random r=new Random(618+i*31);
             for(int x=0;x<=360;x+=3) {
@@ -40,7 +40,7 @@ final class Artwork extends View {
             }
             path.lineTo(360,200);path.close();c.drawPath(path,p);
         }
-        p.setShader(new LinearGradient(140,0,345,0,0xff15463f,0x0015463f,Shader.TileMode.CLAMP));
+        p.setShader(new LinearGradient(140,0,345,0,0xff492a17,0x00492a17,Shader.TileMode.CLAMP));
         c.drawRect(0,0,350,200,p);p.setShader(null);
     }
     private void scene(Canvas c,int[] palette,int seed) {
